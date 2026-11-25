@@ -42,20 +42,22 @@ Turing、Ampere、Ada 的未签名 EFI loader。从一块 FAT32 U 盘启动，�
 
 **高级**
 
-10. [ESP 安装](#esp-安装)
+10. [选择启动路径](#选择启动路径)（优先 U 盘）
+11. [ESP 安装](#esp-安装)
+12. [自签名（Secure Boot）](#自签名secure-boot)
 
 **从头编译**
 
-11. [准备条件](#准备条件)
-12. [下载工具链](#下载工具链)
-13. [准备和编译](#准备和编译)
-14. [清理](#清理)
-15. [Hyper-V 虚拟机](#hyper-v-虚拟机)
-16. [编译排障](#编译排障)
-17. [布局](#布局)
+13. [准备条件](#准备条件)
+14. [下载工具链](#下载工具链)
+15. [准备和编译](#准备和编译)
+16. [清理](#清理)
+17. [Hyper-V 虚拟机](#hyper-v-虚拟机)
+18. [编译排障](#编译排障)
+19. [布局](#布局)
 
-18. [许可证](#许可证)
-19. [更新记录](#更新记录)
+20. [许可证](#许可证)
+21. [更新记录](#更新记录)
 
 ---
 
@@ -63,9 +65,11 @@ Turing、Ampere、Ada 的未签名 EFI loader。从一块 FAT32 U 盘启动，�
 
 ### 开始之前
 
-**关闭 Secure Boot。** Loader 未签名。Secure Boot 开着时固件不会加载它。
+**优先用 U 盘。** 它不改写内部 ESP。做任何 ESP 安装前先看 [选择启动路径](#选择启动路径)。
 
-试 [ESP 安装](#esp-安装) 之前，准备好 WinPE 或能启动的 Windows 安装盘。U 盘路径不改内部 ESP，固件菜单仍能启动你原来的磁盘。只有 ESP 上的 `bootmgfw.efi` 被替换之后，这张盘才用得上。
+除非你给 loader [自签名](#自签名secure-boot) 并把证书写入固件 `db`，否则请**关闭 Secure Boot**。Release 里的 EFI 未签名；Secure Boot 开着时固件不会加载它。
+
+试 [ESP 安装](#esp-安装) 之前，准备好 WinPE 或能启动的 Windows 安装盘。U 盘路径不改内部 ESP，固件菜单仍能启动你原来的磁盘。只有 ESP 上的 `bootmgfw.efi` 被替换之后（Replace 模式），这张盘才用得上。
 
 EFI 要和 GPU 架构一致。Turing 的 firmware 不能解 Ampere 或 Ada。
 
@@ -303,13 +307,32 @@ Tensor core 满速功耗很高，可能损坏硬件。非 A 的 `1e04` 在 [#1](
 
 ---
 
+## 选择启动路径
+
+给操作者 / agent：能用 U 盘就用 U 盘。**不要**为了 chainload 把微软的 `\EFI\Microsoft\Boot\bootmgfw.efi` 改成别的文件名——Windows Boot Manager / winload 会校验这个名字（恢复环境常见 `0xc0000428`）。
+
+| 路径 | 是否动 ESP 上的 `bootmgfw` | Secure Boot | Windows Update 回写 | BitLocker / PCR4 | 主要残留风险 | 何时用 |
+| --- | --- | --- | --- | --- | --- | --- |
+| U 盘（`New-GpuUnlockUsb.ps1`） | 否 | 关（未签名） | 不适用（不改内部 ESP） | U 盘一般不在封印路径里 | 每次要从 U 盘启动 | **默认 / 推荐** |
+| ESP `FirmwareEntry` | 否（loader 自有 NVRAM 启动项） | 仅当 [自签名](#自签名secure-boot) 并写入 `db` | **仍会发生** — WU / `Secure-Boot-Update` 继续写微软的 `bootmgfw.efi`；只是 loader 不再是那个文件 | 微软 bootmgr 换 build / BootOrder 变化可能要恢复密钥 | BootOrder 被挤掉；bootmgr 更新后的 PCR4；证据少于 U 盘 | 必须留在内部 ESP 且要开 Secure Boot、要避开 Replace 模式的*竞态* — **不是** WU 免疫 |
+| ESP `Replace` | 是（包装器顶替 + Boot Guard） | 关 | WU 会把 **loader** 写回成官方 `bootmgfw.efi` | 同样对 PCR 敏感 | 快速重启错过解锁；还原失败时 `0xc0000428` | Secure Boot 关闭时的旧式 ESP 路径 |
+
+> [!WARNING]
+> **FirmwareEntry 并不能阻止 Windows Update 回写启动文件。**（[#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6)）它改变的是：更新可以照常覆盖 `bootmgfw.efi`；解锁 loader 在 `\EFI\turing-unlock\`，这次覆盖不再直接删掉解锁 EFI。它**修不了**：新的微软 bootmgr build 带来的 PCR4 / BitLocker；BIOS 或功能更新后 `{fwbootmgr}` 被重排。大更新后请再确认 BootOrder。能插 U 盘时仍优先 U 盘。
+
+改 ESP 布局或 bootmgr 更新之后，需要时先挂起 BitLocker 一次重启：`Suspend-BitLocker -MountPoint C: -RebootCount 1`。
+
+---
+
 ## ESP 安装
 
-这条路径会替换内部 ESP 上的 `\EFI\Microsoft\Boot\bootmgfw.efi`，并注册开机任务。先准备好 WinPE 或 Windows 安装盘。不想动这块分区时，用上面的 U 盘。
+内部 ESP 上有两种模式。先准备好 WinPE 或 Windows 安装盘。不想动这块分区时，仍用上面的 U 盘。
 
 出厂 ESP 常见大约 100 MB。Turing 的 firmware 放得进现有 Windows 启动文件旁边。Ampere 和 Ada 各要一份大约 80 MB 的 `gsp_ga10x.bin`，出厂 ESP 在 `bootmgfw.efi` 旁边放不下。把 ESP 加大是你自己做的事，用你手头的分区工具即可，例如 MiniTool Partition Wizard。这里不写这些工具的用法。空间够了之后，Ampere 和 Ada 用同一条安装命令。
 
-在目标 Windows 上用管理员 PowerShell：
+### Replace 模式（默认）
+
+用 loader 替换 `\EFI\Microsoft\Boot\bootmgfw.efi`，并注册 Boot Guard。在目标 Windows 上用管理员 PowerShell：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tools\Install-GpuUnlockBoot.ps1 -LoaderEfi C:\path\to\UnlockLoader-Turing.efi -FirmwareDir .\assets\firmware\Turing
@@ -319,21 +342,35 @@ powershell -ExecutionPolicy Bypass -File .\tools\Install-GpuUnlockBoot.ps1 -Load
 
 进 Windows 之前，loader 把签名的 `bootmgfw.efi` 写回去再启动它。刚刚进入 Windows 的这一次没有 loader 菜单。任务再把包装器贴回去，下一次重启才会看到菜单。这条路径没有启动项列表，只启动本卷上的 Windows。
 
+Windows 的 `Secure-Boot-Update` 任务会再次覆盖该路径（[#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6)）；Boot Guard 只在下次成功进 Windows 后修补，因此快速重启可能错过 loader。
+
+### FirmwareEntry 模式
+
+不动微软的 `bootmgfw.efi`。把 loader 拷到 `EFI\turing-unlock\TuringUnlockLoader.efi`，创建指向该路径的固件 NVRAM 启动项，并注册 `GpuUnlock Boot Order Guard`（开机 + 每小时），尽量让 `{fwbootmgr}` displayorder 保持第一。现场说明见 [#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6)。Secure Boot 开启下的解锁见 [#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\Install-GpuUnlockBoot.ps1 -InstallMode FirmwareEntry -LoaderEfi C:\path\to\UnlockLoader-Turing.efi -FirmwareDir .\assets\firmware\Turing
+```
+
+未改过的 loader 仍会 chainload `\EFI\Microsoft\Boot\bootmgfw.efi`。该文件已是微软原件时不会再写。**WU 仍会回写 `bootmgfw.efi`**；FirmwareEntry 只表示这次回写不再和解锁 EFI 抢同一个文件。首次试用该布局（或 bootmgr 更新后）前请挂起 BitLocker。
+
 | 参数 | 含义 |
 | --- | --- |
+| `-InstallMode Replace` | 默认：包装器作为 `bootmgfw.efi` + Boot Guard |
+| `-InstallMode FirmwareEntry` | 自有固件启动项；不动 `bootmgfw.efi` + Boot Order Guard |
 | `-TimeoutSec 20` | 菜单秒数 |
 | `-DefaultAction skip` | `skip` 或 `inject` |
-| `-AlsoFallback` | `\EFI\Boot\bootx64.efi` 与原版 bootmgfw 相同时一并替换 |
+| `-AlsoFallback` | 仅 Replace：`\EFI\Boot\bootx64.efi` 与原版 bootmgfw 相同时一并替换 |
 | `-SkipScheduledTask` | 不注册守护任务 |
 | `-FirmwareDir <dir>` | 把该架构的 blob 拷进 ESP |
 
 换了 EFI 之后要再跑一次 Install，否则 ESP 上还是旧 loader。
 
-Windows 还能进时，管理员运行 `.\tools\Uninstall-GpuUnlockBoot.ps1` 会还原 `bootmgfw.efi` 并删掉任务。`-Purge` 还会删除 `EFI\turing-unlock\`，包括 firmware blob。
+Windows 还能进时，管理员运行 `.\tools\Uninstall-GpuUnlockBoot.ps1` 会在需要时还原 `bootmgfw.efi`，并删除固件启动项 / 两种守护任务。`-Purge` 还会删除 `EFI\turing-unlock\`，包括 firmware blob。
 
 `Copy-GpuUnlockLog.ps1` 把内部 ESP 上的 `unlock.log` 拷到 `logs\`。U 盘的日志留在 U 盘上，这个脚本不读 U 盘。
 
-ESP 上正常跳过大致是：
+Replace 模式下正常跳过大致是：
 
 ```
 Inject skipped. Continuing to boot.
@@ -344,9 +381,26 @@ Starting EFI loader...
 
 | 现象 | 处理 |
 | --- | --- |
-| 固件直接进 Windows，没有菜单 | loader 刚把微软原件写回去时，这一轮没有菜单是预期。下次重启应出现。若仍没有：关 Secure Boot，或跑 `Protect-GpuUnlockBoot.ps1 -RegisterTask` |
-| 进一次 Windows 后菜单消失 | 等约 1 分钟（看 `C:\ProgramData\GpuUnlock\protect.log`），或重新注册任务 |
+| 固件直接进 Windows，没有菜单（Replace） | loader 刚把微软原件写回去时，这一轮没有菜单是预期。下次重启应出现。若仍没有：关 Secure Boot，或跑 `Protect-GpuUnlockBoot.ps1 -RegisterTask` |
+| 固件直接进 Windows，没有菜单（FirmwareEntry） | BootOrder 丢了启动项，或 Secure Boot 拒收未签名 loader。跑 `Protect-GpuUnlockBoot.ps1 -RegisterTask`，确认 GPU Unlock 项仍在第一，SB 开着则需自签名 |
+| 进一次 Windows 后菜单消失（Replace） | 等约 1 分钟（看 `C:\ProgramData\GpuUnlock\protect.log`），或重新注册任务 |
 | `0xc0000428` | 官方路径上还是未签名 loader。按 [机器起不来](#机器起不来) 拷回备份 |
+
+---
+
+## 自签名（Secure Boot）
+
+Release 的 EFI **未签名**。Secure Boot 开着时固件不会 `LoadImage`。本仓库**不**分发证书，也不替你注册密钥。
+
+与 FirmwareEntry / ESP 解锁配合、社区可用的路径（[#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)）：
+
+1. 在本机生成 Authenticode 代码签名证书（私钥离线保管）。
+2. 在主板 BIOS 的 Secure Boot 密钥管理里，把**公钥注册进固件 `db`**。保留微软 / OEM 密钥。不要清 `PK`/`KEK`/`db`，除非你知道如何恢复。错误改 `db` 可能导致机器不再信任 Windows 启动文件。
+3. 用该证书签名 `UnlockLoader-<Arch>.efi`（或已安装的 `TuringUnlockLoader.efi`）。该报告未使用 shim / MOK。
+4. 用 `-InstallMode FirmwareEntry` 安装（或在 Secure Boot 仍开时从 U 盘启动已签名副本）。要开 Secure Boot 时优先 FirmwareEntry，不要用 Replace。
+5. 首次改变 Authenticode 链路（PCR 4）的启动，BitLocker 可能要恢复密钥。更换已签名 loader 或微软 bootmgr build 时，先挂起 BitLocker 一次重启。
+
+Agent 提示：用户要开 Secure Boot 时，先自签并写入 `db` 再做 FirmwareEntry；否则优先关 Secure Boot 用 U 盘。自签名**不能**阻止 Windows Update 回写 `bootmgfw.efi`。
 
 ---
 
@@ -533,6 +587,8 @@ NVIDIA firmware 仍受 NVIDIA 许可约束，不在 git 里。
 ---
 
 ## 更新记录
+
+工具 / 文档（EFI 仍为 `0.2.14`）：`Install-GpuUnlockBoot.ps1 -InstallMode FirmwareEntry` 增加自有固件 NVRAM 启动项，并保留微软的 `bootmgfw.efi`（Boot Order Guard）。Replace 仍是安装默认。README 增加启动路径对比（仍优先 U 盘）、自签名说明、明确写出 FirmwareEntry **不能**阻止 Windows Update 回写 `bootmgfw.efi`（[#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6)），以及 RTX 2080 Ti Rev. A 社区成功报告（[#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)）。
 
 `0.2.14` 每次启动写一份日志 `\EFI\turing-unlock\unlock-YYYYMMDD-HHMMSS.log`，不再覆盖 `unlock.log`。文件里每一行以 `[YYYY-MM-DD HH:MM:SS]` 开头。Inject 开始时、Inject 返回后、以及 `StartImage` 之前各落盘一次，黑屏期间复位仍能看出有没有进入 Windows Boot Manager。
 
