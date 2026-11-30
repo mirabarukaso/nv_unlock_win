@@ -52,7 +52,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Esp $script:DirRel) | Out-
 
 if ($InstallMode -eq 'FirmwareEntry') {
     if (Get-SecureBootEnabled) {
-        Write-Warning 'Secure Boot is ON. Firmware will reject an unsigned loader. Self-sign TuringUnlockLoader.efi and enroll the cert into firmware db before reboot (see README).'
+        Write-Warning 'Secure Boot is ON. An unsigned loader is skipped: firmware falls through to Windows Boot Manager with no unlock menu. Turn SB off, or prefer USB (New-GpuUnlockUsb.ps1).'
     }
 
     if ($AlsoFallback) {
@@ -79,7 +79,7 @@ if ($InstallMode -eq 'FirmwareEntry') {
     Write-FirmwareEntryInstallWarnings
 } else {
     if (Get-SecureBootEnabled) {
-        Write-Warning 'Secure Boot is ON. Firmware will reject this unsigned wrapper. Turn it off before reboot, or use -InstallMode FirmwareEntry with a self-signed loader.'
+        Write-Warning 'Secure Boot is ON. Firmware will reject this unsigned wrapper. Turn it off before reboot, or prefer the USB path.'
     }
 
     if ($prevMode -eq 'FirmwareEntry' -and $prevState -and $prevState.firmwareEntryId) {

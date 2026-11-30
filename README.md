@@ -44,7 +44,7 @@ Linux module sources this tree ports (Ada Windows handoff also credits TOTORONG)
 
 10. [Choose a boot path](#choose-a-boot-path) (USB recommended)
 11. [ESP install](#esp-install)
-12. [Self-signing (Secure Boot)](#self-signing-secure-boot)
+12. [Secure Boot notes](#secure-boot-notes)
 
 **Build from source**
 
@@ -67,7 +67,7 @@ Linux module sources this tree ports (Ada Windows handoff also credits TOTORONG)
 
 **Prefer the USB stick.** It does not rewrite the internal ESP. See [Choose a boot path](#choose-a-boot-path) before any ESP install.
 
-Turn **Secure Boot off** unless you [self-sign](#self-signing-secure-boot) the loader and enroll the cert into firmware `db`. The release EFI is unsigned. Firmware will not load it while Secure Boot is on.
+Turn **Secure Boot off** for the usual USB path. The release EFI is unsigned. Firmware will not load it while Secure Boot is on (see [Secure Boot notes](#secure-boot-notes)).
 
 Keep a WinPE disk or a bootable Windows installation disc nearby before you try the [ESP install](#esp-install). The USB path does not rewrite the internal ESP, so the firmware menu can still boot the disk you already use. The install disc matters once `bootmgfw.efi` on that ESP has been replaced (Replace mode).
 
@@ -314,7 +314,7 @@ Agents and operators: pick USB unless the user cannot boot from a stick. Do **no
 | Path | Touches ESP `bootmgfw` | Secure Boot | Windows Update rewrite | BitLocker / PCR4 | Main residual risk | When to use |
 | --- | --- | --- | --- | --- | --- | --- |
 | USB (`New-GpuUnlockUsb.ps1`) | No | Off (unsigned) | N/A (internal ESP untouched) | Stick not in seal path | Must boot the stick each time | **Default / recommended** |
-| ESP `FirmwareEntry` | No (loader has its own NVRAM entry) | On only if [self-signed](#self-signing-secure-boot) into `db` | **Still happens** — WU / `Secure-Boot-Update` keeps writing Microsoft's `bootmgfw.efi`; the loader is just no longer that file | Microsoft build / BootOrder changes can demand the recovery key | BootOrder drop; PCR4 after bootmgr updates; less proven than USB | Internal ESP when Secure Boot must stay on and you need to avoid the Replace-mode *race* — **not** WU-proof |
+| ESP `FirmwareEntry` | No (loader has its own NVRAM entry) | Off for unsigned EFI; SB on needs a signed loader ([notes](#secure-boot-notes), not documented here) | **Still happens** — WU / `Secure-Boot-Update` keeps writing Microsoft's `bootmgfw.efi`; the loader is just no longer that file | Microsoft build / BootOrder changes can demand the recovery key | BootOrder drop; PCR4 after bootmgr updates; less proven than USB | Advanced ESP option when USB is not practical — **not** WU-proof; prefer USB |
 | ESP `Replace` | Yes (wrapper swap + Boot Guard) | Off | WU overwrites the **loader** at `bootmgfw.efi` | Same PCR sensitivity | Missed unlock after a fast reboot; `0xc0000428` if restore fails | Legacy ESP path when Secure Boot is off |
 
 > [!WARNING]
@@ -346,13 +346,15 @@ Windows' `Secure-Boot-Update` task can overwrite that path again ([#6](https://g
 
 ### FirmwareEntry mode
 
-Leaves Microsoft's `bootmgfw.efi` alone. Copies the loader to `EFI\turing-unlock\TuringUnlockLoader.efi`, creates a firmware NVRAM boot entry that points at that path, and registers `GpuUnlock Boot Order Guard` (startup + hourly) so `{fwbootmgr}` displayorder stays first. Field notes: [#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6). Unlock with Secure Boot on: [#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5).
+Leaves Microsoft's `bootmgfw.efi` alone. Copies the loader to `EFI\turing-unlock\TuringUnlockLoader.efi`, creates a firmware NVRAM boot entry that points at that path, and registers `GpuUnlock Boot Order Guard` (startup + hourly) so `{fwbootmgr}` displayorder stays first. Field notes: [#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6) (including a later ordinary restart with BitLocker on and no suspend). Prefer USB for normal use; Secure Boot on with a community-signed loader is outside this guide ([#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tools\Install-GpuUnlockBoot.ps1 -InstallMode FirmwareEntry -LoaderEfi C:\path\to\UnlockLoader-Turing.efi -FirmwareDir .\assets\firmware\Turing
 ```
 
 The unmodified loader still chainloads `\EFI\Microsoft\Boot\bootmgfw.efi`. When that file is already Microsoft's, it does not rewrite it. **WU still rewrites `bootmgfw.efi`**; FirmwareEntry only means that rewrite is no longer competing with the unlock EFI. Suspend BitLocker before the first trial boot after this layout (or after a bootmgr update).
+
+**Secure Boot + unsigned:** firmware rejects the unlock entry and continues to the next BootOrder item (Windows Boot Manager). There is usually **no error screen** — it looks like a normal Windows boot and the unlock menu never appears. Turn Secure Boot off to use the unsigned release EFI. Uninstall still works from Windows afterward.
 
 | Parameter | Meaning |
 | --- | --- |
@@ -382,25 +384,17 @@ Starting EFI loader...
 | Symptom | What to do |
 | --- | --- |
 | Firmware boots Windows with no menu (Replace) | Expected once after the loader restores Microsoft's file. The next reboot should show the menu. If it still skips, turn Secure Boot off or run `Protect-GpuUnlockBoot.ps1 -RegisterTask` |
-| Firmware boots Windows with no menu (FirmwareEntry) | BootOrder dropped the entry, or Secure Boot rejected an unsigned loader. Run `Protect-GpuUnlockBoot.ps1 -RegisterTask`, confirm the GPU Unlock entry is first, self-sign if SB is on |
+| Firmware boots Windows with no menu (FirmwareEntry) | Most common with Secure Boot on + unsigned EFI: firmware skips the unlock entry and falls through to Windows (no BSOD / no menu). Turn SB off, or use USB. Also check BootOrder with `Protect-GpuUnlockBoot.ps1 -RegisterTask` |
 | Menu gone after one successful Windows boot (Replace) | Wait about a minute (`C:\ProgramData\GpuUnlock\protect.log`), or register the task again |
 | `0xc0000428` | The official path is still the unsigned loader. Use the copy in [If the machine will not start](#if-the-machine-will-not-start) |
 
 ---
 
-## Self-signing (Secure Boot)
+## Secure Boot notes
 
-Release EFI builds are **unsigned**. With Secure Boot on, firmware will not `LoadImage` them. This repo does **not** distribute certificates or enroll keys.
+Release EFI builds are **unsigned**. With Secure Boot on, firmware will not `LoadImage` them. On a FirmwareEntry install that usually means a **silent skip** to the next BootOrder entry (Windows), not a recovery error.
 
-Community path that worked with FirmwareEntry / ESP unlock ([#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)):
-
-1. Create a local Authenticode code-signing certificate (machine-local; keep the private key offline).
-2. In the OEM BIOS Secure Boot key manager, **enroll the public key into firmware `db`**. Keep Microsoft / OEM keys. Do not clear `PK`/`KEK`/`db` unless you know how to recover. Incorrect `db` edits can leave the machine unable to trust Windows boot files.
-3. Sign `UnlockLoader-<Arch>.efi` (or the installed `TuringUnlockLoader.efi`) with that cert. No shim / MOK was required in that report.
-4. Install with `-InstallMode FirmwareEntry` (or boot a signed copy from USB with Secure Boot still on). Prefer FirmwareEntry over Replace when Secure Boot stays on.
-5. BitLocker may ask for the recovery key after the first boot that changes the Authenticode chain (PCR 4). Suspend BitLocker for one reboot when you change the signed loader or Microsoft's bootmgr build.
-
-Agent tip: if the user wants Secure Boot on, require self-sign + `db` enroll before FirmwareEntry; otherwise prefer USB with Secure Boot off. Self-signing does not stop Windows Update from rewriting `bootmgfw.efi`.
+**Most users should use the USB path with Secure Boot off.** This repo does **not** document how to sign the loader or enroll keys, and does not distribute certificates. A community report ([#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)) did keep Secure Boot on with a self-enrolled cert; treat that as advanced and out of scope here. Signing also does not stop Windows Update from rewriting `bootmgfw.efi`.
 
 ---
 
@@ -588,7 +582,7 @@ NVIDIA firmware stays under NVIDIA's license and is not in git.
 
 ## Changelog
 
-Tools/docs (same EFI `0.2.14`): `Install-GpuUnlockBoot.ps1 -InstallMode FirmwareEntry` adds an own firmware NVRAM boot entry and leaves Microsoft's `bootmgfw.efi` alone (Boot Order Guard). Replace mode remains the install default. README adds a boot-path comparison (USB still recommended), self-signing notes, an explicit warning that FirmwareEntry does **not** stop Windows Update from rewriting `bootmgfw.efi` ([#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6)), and the RTX 2080 Ti Rev. A community success report ([#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)).
+Tools/docs (same EFI `0.2.14`): `Install-GpuUnlockBoot.ps1 -InstallMode FirmwareEntry` adds an own firmware NVRAM boot entry and leaves Microsoft's `bootmgfw.efi` alone (Boot Order Guard). Replace mode remains the install default. README adds a boot-path comparison (**USB recommended**), Secure Boot notes without signing steps, an explicit warning that FirmwareEntry does **not** stop Windows Update from rewriting `bootmgfw.efi` ([#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6)), and the RTX 2080 Ti Rev. A community success report ([#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)). Field check: Secure Boot on + unsigned FirmwareEntry silently falls through to Windows; Secure Boot off reaches the menu; uninstall works.
 
 `0.2.14` writes one log per boot, `\EFI\turing-unlock\unlock-YYYYMMDD-HHMMSS.log`, instead of overwriting `unlock.log`. Every file line starts with `[YYYY-MM-DD HH:MM:SS]`. The log is flushed when inject starts, after inject returns, and again immediately before `StartImage`, so a reset during a black screen can still show whether Windows Boot Manager was entered.
 

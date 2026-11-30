@@ -44,7 +44,7 @@ Turing、Ampere、Ada 的未签名 EFI loader。从一块 FAT32 U 盘启动，�
 
 10. [选择启动路径](#选择启动路径)（优先 U 盘）
 11. [ESP 安装](#esp-安装)
-12. [自签名（Secure Boot）](#自签名secure-boot)
+12. [Secure Boot 说明](#secure-boot-说明)
 
 **从头编译**
 
@@ -67,7 +67,7 @@ Turing、Ampere、Ada 的未签名 EFI loader。从一块 FAT32 U 盘启动，�
 
 **优先用 U 盘。** 它不改写内部 ESP。做任何 ESP 安装前先看 [选择启动路径](#选择启动路径)。
 
-除非你给 loader [自签名](#自签名secure-boot) 并把证书写入固件 `db`，否则请**关闭 Secure Boot**。Release 里的 EFI 未签名；Secure Boot 开着时固件不会加载它。
+一般用法请**关闭 Secure Boot** 并用 U 盘。Release 里的 EFI 未签名；Secure Boot 开着时固件不会加载它（见 [Secure Boot 说明](#secure-boot-说明)）。
 
 试 [ESP 安装](#esp-安装) 之前，准备好 WinPE 或能启动的 Windows 安装盘。U 盘路径不改内部 ESP，固件菜单仍能启动你原来的磁盘。只有 ESP 上的 `bootmgfw.efi` 被替换之后（Replace 模式），这张盘才用得上。
 
@@ -314,7 +314,7 @@ Tensor core 满速功耗很高，可能损坏硬件。非 A 的 `1e04` 在 [#1](
 | 路径 | 是否动 ESP 上的 `bootmgfw` | Secure Boot | Windows Update 回写 | BitLocker / PCR4 | 主要残留风险 | 何时用 |
 | --- | --- | --- | --- | --- | --- | --- |
 | U 盘（`New-GpuUnlockUsb.ps1`） | 否 | 关（未签名） | 不适用（不改内部 ESP） | U 盘一般不在封印路径里 | 每次要从 U 盘启动 | **默认 / 推荐** |
-| ESP `FirmwareEntry` | 否（loader 自有 NVRAM 启动项） | 仅当 [自签名](#自签名secure-boot) 并写入 `db` | **仍会发生** — WU / `Secure-Boot-Update` 继续写微软的 `bootmgfw.efi`；只是 loader 不再是那个文件 | 微软 bootmgr 换 build / BootOrder 变化可能要恢复密钥 | BootOrder 被挤掉；bootmgr 更新后的 PCR4；证据少于 U 盘 | 必须留在内部 ESP 且要开 Secure Boot、要避开 Replace 模式的*竞态* — **不是** WU 免疫 |
+| ESP `FirmwareEntry` | 否（loader 自有 NVRAM 启动项） | 未签名 EFI 请关 SB；开 SB 需自签（[说明](#secure-boot-说明)，本仓库不教步骤） | **仍会发生** — WU / `Secure-Boot-Update` 继续写微软的 `bootmgfw.efi`；只是 loader 不再是那个文件 | 微软 bootmgr 换 build / BootOrder 变化可能要恢复密钥 | BootOrder 被挤掉；bootmgr 更新后的 PCR4；证据少于 U 盘 | 不便用 U 盘时的高级 ESP 选项 — **不是** WU 免疫；一般用户优先 U 盘 |
 | ESP `Replace` | 是（包装器顶替 + Boot Guard） | 关 | WU 会把 **loader** 写回成官方 `bootmgfw.efi` | 同样对 PCR 敏感 | 快速重启错过解锁；还原失败时 `0xc0000428` | Secure Boot 关闭时的旧式 ESP 路径 |
 
 > [!WARNING]
@@ -346,13 +346,15 @@ Windows 的 `Secure-Boot-Update` 任务会再次覆盖该路径（[#6](https://g
 
 ### FirmwareEntry 模式
 
-不动微软的 `bootmgfw.efi`。把 loader 拷到 `EFI\turing-unlock\TuringUnlockLoader.efi`，创建指向该路径的固件 NVRAM 启动项，并注册 `GpuUnlock Boot Order Guard`（开机 + 每小时），尽量让 `{fwbootmgr}` displayorder 保持第一。现场说明见 [#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6)。Secure Boot 开启下的解锁见 [#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)。
+不动微软的 `bootmgfw.efi`。把 loader 拷到 `EFI\turing-unlock\TuringUnlockLoader.efi`，创建指向该路径的固件 NVRAM 启动项，并注册 `GpuUnlock Boot Order Guard`（开机 + 每小时），尽量让 `{fwbootmgr}` displayorder 保持第一。现场说明见 [#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6)（含后续普通重启、BitLocker 未挂起仍正常的跟进）。日常请优先 U 盘；Secure Boot 开启下社区有自签成功案例（[#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)），本仓库不写签名步骤。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tools\Install-GpuUnlockBoot.ps1 -InstallMode FirmwareEntry -LoaderEfi C:\path\to\UnlockLoader-Turing.efi -FirmwareDir .\assets\firmware\Turing
 ```
 
 未改过的 loader 仍会 chainload `\EFI\Microsoft\Boot\bootmgfw.efi`。该文件已是微软原件时不会再写。**WU 仍会回写 `bootmgfw.efi`**；FirmwareEntry 只表示这次回写不再和解锁 EFI 抢同一个文件。首次试用该布局（或 bootmgr 更新后）前请挂起 BitLocker。
+
+**Secure Boot + 未签名：** 固件会拒绝解锁启动项，并落到 BootOrder 下一项（通常是 Windows Boot Manager）。多数情况**没有报错画面**——看起来像正常进 Windows，解锁菜单不会出现。用未签名 release EFI 请先关 Secure Boot，或改走 U 盘。之后从 Windows 跑卸载脚本仍然正常。
 
 | 参数 | 含义 |
 | --- | --- |
@@ -382,25 +384,17 @@ Starting EFI loader...
 | 现象 | 处理 |
 | --- | --- |
 | 固件直接进 Windows，没有菜单（Replace） | loader 刚把微软原件写回去时，这一轮没有菜单是预期。下次重启应出现。若仍没有：关 Secure Boot，或跑 `Protect-GpuUnlockBoot.ps1 -RegisterTask` |
-| 固件直接进 Windows，没有菜单（FirmwareEntry） | BootOrder 丢了启动项，或 Secure Boot 拒收未签名 loader。跑 `Protect-GpuUnlockBoot.ps1 -RegisterTask`，确认 GPU Unlock 项仍在第一，SB 开着则需自签名 |
+| 固件直接进 Windows，没有菜单（FirmwareEntry） | 最常见：Secure Boot 开着 + 未签名 EFI，固件跳过解锁项直接落到 Windows（无蓝屏、无菜单）。关 SB，或改用 U 盘。也可用 `Protect-GpuUnlockBoot.ps1 -RegisterTask` 核对 BootOrder |
 | 进一次 Windows 后菜单消失（Replace） | 等约 1 分钟（看 `C:\ProgramData\GpuUnlock\protect.log`），或重新注册任务 |
 | `0xc0000428` | 官方路径上还是未签名 loader。按 [机器起不来](#机器起不来) 拷回备份 |
 
 ---
 
-## 自签名（Secure Boot）
+## Secure Boot 说明
 
-Release 的 EFI **未签名**。Secure Boot 开着时固件不会 `LoadImage`。本仓库**不**分发证书，也不替你注册密钥。
+Release 的 EFI **未签名**。Secure Boot 开着时固件不会 `LoadImage`。FirmwareEntry 安装下通常表现为**静默跳过**到 BootOrder 下一项（Windows），而不是恢复环境报错。
 
-与 FirmwareEntry / ESP 解锁配合、社区可用的路径（[#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)）：
-
-1. 在本机生成 Authenticode 代码签名证书（私钥离线保管）。
-2. 在主板 BIOS 的 Secure Boot 密钥管理里，把**公钥注册进固件 `db`**。保留微软 / OEM 密钥。不要清 `PK`/`KEK`/`db`，除非你知道如何恢复。错误改 `db` 可能导致机器不再信任 Windows 启动文件。
-3. 用该证书签名 `UnlockLoader-<Arch>.efi`（或已安装的 `TuringUnlockLoader.efi`）。该报告未使用 shim / MOK。
-4. 用 `-InstallMode FirmwareEntry` 安装（或在 Secure Boot 仍开时从 U 盘启动已签名副本）。要开 Secure Boot 时优先 FirmwareEntry，不要用 Replace。
-5. 首次改变 Authenticode 链路（PCR 4）的启动，BitLocker 可能要恢复密钥。更换已签名 loader 或微软 bootmgr build 时，先挂起 BitLocker 一次重启。
-
-Agent 提示：用户要开 Secure Boot 时，先自签并写入 `db` 再做 FirmwareEntry；否则优先关 Secure Boot 用 U 盘。自签名**不能**阻止 Windows Update 回写 `bootmgfw.efi`。
+**一般用户请用 U 盘路径并关闭 Secure Boot。** 本仓库**不**写如何签名或注册密钥，也**不**分发证书。社区有在 Secure Boot 开启下自签成功的报告（[#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)），视为进阶做法，不在本文范围。签名也**不能**阻止 Windows Update 回写 `bootmgfw.efi`。
 
 ---
 
@@ -588,7 +582,7 @@ NVIDIA firmware 仍受 NVIDIA 许可约束，不在 git 里。
 
 ## 更新记录
 
-工具 / 文档（EFI 仍为 `0.2.14`）：`Install-GpuUnlockBoot.ps1 -InstallMode FirmwareEntry` 增加自有固件 NVRAM 启动项，并保留微软的 `bootmgfw.efi`（Boot Order Guard）。Replace 仍是安装默认。README 增加启动路径对比（仍优先 U 盘）、自签名说明、明确写出 FirmwareEntry **不能**阻止 Windows Update 回写 `bootmgfw.efi`（[#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6)），以及 RTX 2080 Ti Rev. A 社区成功报告（[#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)）。
+工具 / 文档（EFI 仍为 `0.2.14`）：`Install-GpuUnlockBoot.ps1 -InstallMode FirmwareEntry` 增加自有固件 NVRAM 启动项，并保留微软的 `bootmgfw.efi`（Boot Order Guard）。Replace 仍是安装默认。README 增加启动路径对比（**优先 U 盘**）、Secure Boot 说明（不写签名步骤）、明确写出 FirmwareEntry **不能**阻止 Windows Update 回写 `bootmgfw.efi`（[#6](https://github.com/mirabarukaso/nv_unlock_win/issues/6)），以及 RTX 2080 Ti Rev. A 社区成功报告（[#5](https://github.com/mirabarukaso/nv_unlock_win/issues/5)）。实测补充：Secure Boot 开 + 未签名 FirmwareEntry 会静默落到 Windows；关 SB 可进菜单；卸载正常。
 
 `0.2.14` 每次启动写一份日志 `\EFI\turing-unlock\unlock-YYYYMMDD-HHMMSS.log`，不再覆盖 `unlock.log`。文件里每一行以 `[YYYY-MM-DD HH:MM:SS]` 开头。Inject 开始时、Inject 返回后、以及 `StartImage` 之前各落盘一次，黑屏期间复位仍能看出有没有进入 Windows Boot Manager。
 

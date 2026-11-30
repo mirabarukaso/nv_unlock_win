@@ -374,6 +374,9 @@ That rewrite no longer replaces the unlock loader (it lives under EFI\turing-unl
 '@
     Write-Warning 'Suspend BitLocker for one reboot before the first trial after this layout change (or after a boot-manager update): Suspend-BitLocker -MountPoint C: -RebootCount 1'
     if (Get-SecureBootEnabled) {
-        Write-Warning 'Secure Boot is ON. The release EFI is unsigned. Enroll a self-signed cert into firmware db and sign TuringUnlockLoader.efi, or firmware will reject it. See README self-signing notes.'
+        Write-Warning @'
+Secure Boot is ON and the release EFI is unsigned. Firmware will reject TuringUnlockLoader.efi and fall through to the next BootOrder entry (usually Windows Boot Manager) with no unlock menu — it looks like a normal Windows boot.
+Turn Secure Boot off, or prefer the USB path (New-GpuUnlockUsb.ps1). This repo does not document how to sign the loader.
+'@
     }
 }
